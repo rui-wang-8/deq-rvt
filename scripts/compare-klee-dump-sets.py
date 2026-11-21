@@ -441,6 +441,16 @@ def main():
                          'is reported as truncated so it cannot be read as one.  '
                          'It exists to extract the value query of a pair whose '
                          'gate query a non-Z3 solver has already answered.')
+    ap.add_argument('--pin-input', default=None, metavar='HEXFILE',
+                    help='Assert the input bytes from this hex file (the '
+                         'calldata the run was seeded with) on stdin0..N.  '
+                         'The value query then asks whether the two sides '
+                         'differ AT THAT CONCRETE INPUT, which is decidable '
+                         'even when the dumps carry a keccak: a divergence '
+                         'behind a hash-keyed lookup is only reachable at '
+                         'that input, and a solver cannot invert the hash to '
+                         'find it.  The symbolic (unpinned) query stays the '
+                         'default; this is the per-seed oracle.')
     ap.add_argument('--max-pairs', type=int, default=0)
     ap.add_argument('--max-side-paths', type=int, default=0)
     args = ap.parse_args()
@@ -525,6 +535,20 @@ def main():
                 decl_block_parts.append(rd)
     decl_block = '\n'.join(decl_block_parts)
 
+    pin_block = ''
+    if args.pin_input:
+        raw = Path(args.pin_input).read_text().strip()
+        if raw.startswith('0x'):
+            raw = raw[2:]
+        data = bytes.fromhex(raw)
+        pin_block = ''.join(f'(assert (= stdin{i} #x{b:02x}))\n'
+                            for i, b in enumerate(data))
+        have = set(re.findall(r'\(declare-fun\s+stdin\d+\s', decl_block))
+        decl_block += ''.join(
+            f'\n(declare-fun stdin{i} () (_ BitVec 8))'
+            for i in range(len(data)) if f'stdin{i} ' not in decl_block
+            and f'stdin{i})' not in decl_block)
+
     if args.mode == 'by-id':
         pairs = []
         for a in entries_a:
@@ -574,10 +598,10 @@ def main():
                        # contradictory path conditions (i.e. from an
                        # incomparable pair) and made it impossible to report
                        # which paths were never paired.
-                       '(push 1)\n' + extra_block
+                       '(push 1)\n' + pin_block + extra_block
                        + f'(assert {pca2})\n(assert {pcb2})\n'
                        + '(check-sat)\n(pop 1)\n',
-                       '(push 1)\n' + extra_block
+                       '(push 1)\n' + pin_block + extra_block
                        + f'(assert {pca2})\n(assert {pcb2})\n'
                        + f'(assert (not (= {ea2} {eb2})))\n'
                        + '(check-sat)\n(pop 1)\n'))
