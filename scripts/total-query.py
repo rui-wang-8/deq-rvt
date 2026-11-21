@@ -40,6 +40,8 @@ def main():
     ap.add_argument('--solver', choices=['z3', 'cvc5', 'both'], default='both')
     ap.add_argument('--pin-input', default=None)
     ap.add_argument('--emit', default=None, help='write the assembled query here')
+    ap.add_argument('--gate-only', action='store_true',
+                    help='ask only whether pcA and pcB are compatible')
     a = ap.parse_args()
 
     m = load_cmp(a.tool)
@@ -98,6 +100,11 @@ def main():
             raw = raw[2:]
         data = bytes.fromhex(raw)
         pin = ''.join(f'(assert (= stdin{i} #x{b:02x}))\n' for i, b in enumerate(data))
+        # Asserting a byte that no dump mentions still needs its declaration.
+        decl_block += ''.join(
+            f'\n(declare-fun stdin{i} () (_ BitVec 8))'
+            for i in range(len(data))
+            if f'stdin{i} ' not in decl_block and f'stdin{i})' not in decl_block)
 
     lines = ['(push 1)']
     for t in exprs:
@@ -107,8 +114,10 @@ def main():
         for x in exprs[t][2]:
             lines.append(f'(assert {x})')
     lines.append(pin.rstrip() if pin else '')
-    eqs = ' '.join(f'(= {ren_a(exprs[t][0])} {ren_b(exprs[t][1])})' for t in exprs)
-    lines.append(f'(assert (not (and {eqs})))')
+    if not a.gate_only:
+        eqs = ' '.join(f'(= {ren_a(exprs[t][0])} {ren_b(exprs[t][1])})'
+                       for t in exprs)
+        lines.append(f'(assert (not (and {eqs})))')
     lines.append('(check-sat)')
     lines.append('(pop 1)')
     query = '\n'.join(x for x in lines if x is not None)
@@ -120,6 +129,10 @@ def main():
     verdict = answers[0] if answers else 'z3_error'
     kind = {'unsat': 'equivalent', 'sat': 'DIVERGENCE', 'timeout': 'timeout',
             'solver_conflict': 'SOLVER_CONFLICT'}.get(verdict, 'error')
+    if a.gate_only:
+        print(f'GATE verdict={verdict} class={kind} solver={a.solver} '
+              f'pinned={bool(a.pin_input)}')
+        return 0 if verdict == 'sat' else (1 if verdict == 'unsat' else 3)
     print(f'TOTAL tags={len(exprs)} verdict={verdict} class={kind} '
           f'solver={a.solver} pinned={bool(a.pin_input)}')
     return 0 if verdict == 'unsat' else (1 if verdict == 'sat' else 3)
