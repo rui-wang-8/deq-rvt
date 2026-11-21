@@ -341,6 +341,26 @@ def run_z3_batch(header, queries, z3, timeout, chunk=500, solver='z3'):
     reported as `timeout` for all of its queries: that fails the comparison
     exactly as an individual timeout would, rather than quietly dropping pairs.
     """
+    if solver == 'both':
+        # Same query text for both, so a disagreement is a solver bug rather
+        # than an encoding difference.
+        a = run_z3_batch(header, queries, 'z3', timeout, chunk, solver='z3')
+        b = run_z3_batch(header, queries, 'cvc5', timeout, chunk, solver='cvc5')
+        out = []
+        for x, y in zip(a, b):
+            if x == y:
+                out.append(x)
+            elif 'sat' in (x, y) and 'unsat' in (x, y):
+                out.append('solver_conflict')
+            elif x == 'sat' or y == 'sat':
+                out.append('sat')
+            elif x == 'unsat' or y == 'unsat':
+                out.append('unsat')
+            elif 'z3_error' in (x, y):
+                out.append('z3_error')
+            else:
+                out.append('timeout')
+        return out
     answers = []
     import os as _os
     _dbg = _os.environ.get("DEQ_CMP_DEBUG")
@@ -428,7 +448,7 @@ def main():
                          'inputs can be compared with SymCC byte inputs')
     ap.add_argument('--z3', default=None,
                     help='solver binary; defaults to the --solver name')
-    ap.add_argument('--solver', choices=['z3', 'cvc5'], default='z3',
+    ap.add_argument('--solver', choices=['z3', 'cvc5', 'both'], default='z3',
                     help='solver dialect: z3 (default) or cvc5.  cvc5 needs '
                          '--incremental for the push/pop batches and takes its '
                          'per-query limit as :tlimit-per; both solvers read the '
@@ -456,6 +476,8 @@ def main():
     args = ap.parse_args()
     if args.z3 is None:
         args.z3 = 'cvc5' if args.solver == 'cvc5' else 'z3'
+    if args.solver is None:
+        args.solver = 'cvc5' if args.z3 == 'cvc5' else 'z3'
 
     tag_a = args.tag
     tag_b = args.tag_b or args.tag
@@ -562,6 +584,7 @@ def main():
         pairs = pairs[:args.max_pairs]
 
     n_unsat = n_sat = n_timeout = n_incompatible = n_other = 0
+    n_conflict = 0
     n_widened = 0
     n_const_side = 0
 
@@ -643,6 +666,9 @@ def main():
             n_unsat += 1
         elif v == 'timeout':
             n_timeout += 1
+        elif v == 'solver_conflict':
+            n_conflict += 1
+            print(f'SOLVER_CONFLICT: path {ida} vs {idb}', file=sys.stderr)
         elif v == 'sat':
             if const_a != const_b:
                 # One side dumps a constant while its path condition claims a
@@ -666,11 +692,13 @@ def main():
     truncated = (bool(args.max_pairs) or bool(args.max_side_paths)
                  or args.mode != 'cross' or args.no_gate)
     ok = (n_sat == 0 and n_timeout == 0 and n_other == 0 and n_const_side == 0
+          and n_conflict == 0
           and uncovered_a == 0 and uncovered_b == 0 and not truncated
           and n_dump_truncated == 0)
     print(f'DUMPSET_OK pairs={len(pairs)} '
           f'unsat={n_unsat} sat={n_sat} timeout={n_timeout} '
           f'incompatible={n_incompatible} other={n_other} '
+          f'conflict={n_conflict} '
           f'const_side={n_const_side} '
           f'uncovered_a={uncovered_a} uncovered_b={uncovered_b} '
           f'dump_truncated={n_dump_truncated} invalid_dump={n_unpinned} '
