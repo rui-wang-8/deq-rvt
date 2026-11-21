@@ -46,9 +46,13 @@ def fvr_of(tool, case_dir, timeout):
     """
     if not Path(tool).is_file():
         return '-'
-    out = run([sys.executable, tool, '--klee-dir', str(case_dir)], timeout)
-    m = re.search(r'ratio\s*=?\s*([0-9.]+)', out, re.I)
-    return m.group(1) if m else '-'
+    # The KLEE dumps live in <case>/rust-dumps as <tag>_r.<n>.smt2, so the
+    # directory and the tag both have the side suffix.
+    out = run([sys.executable, tool, '--klee-dir', str(Path(case_dir) / 'rust-dumps'),
+               '--tags', 'res_r'], timeout)
+    # The tool prints a table ending in a TOTAL row: TOTAL  <paths>  <fixed>/<bits>  <pct>%
+    m = re.search(r'^TOTAL\s+\d+\s+(\d+)/(\d+)\s+([0-9.]+)%', out, re.M)
+    return f'{m.group(3)}%' if m else '-'
 
 
 def main():
