@@ -137,6 +137,16 @@ def _parse_forms(path):
     return forms, decls
 
 
+class TruncatedDump(Exception):
+    """A dump file that carries no assert because the hook refused to write it.
+
+    The deq dump hook caps a single expression (2 MiB by default) and leaves a
+    `; deq: dump is N bytes, over the ... cap; not written` comment instead of
+    a multi-hundred-megabyte file.  Treat that as "this path carries no
+    evidence", not as a parser crash.
+    """
+
+
 def parse_dump(path):
     """Return (declarations, width, value-expr, extra-asserts).
 
@@ -147,6 +157,9 @@ def parse_dump(path):
     asserts = [expr_to_str(find_assert_expr(root)) for root in forms
                if find_assert_expr(root) is not None]
     if not asserts:
+        first = Path(path).read_text(errors='replace').lstrip()
+        if first.startswith(';'):
+            raise TruncatedDump(path)
         raise ValueError(f'{path}: no assert found')
     value_assert = asserts[-1]
     extras = asserts[:-1]
@@ -196,16 +209,55 @@ def widen_to(expr, width, target):
     return f'((_ zero_extend {target - width}) {expr})'
 
 
+#: Array names that model a *shared* function and must NOT be renamed per side.
+#: The keccak uninterpreted function (`Kuf:keccak:<width>:<mask>`) is one
+#: deterministic function of its key: both engines call the same hash on the
+#: same bytes, so the two dumps have to read the same array.  Prefixing it per
+#: side would let each side choose a different value for the same key and make
+#: the equivalence vacuous (UNSAT for the wrong reason).  Constants are the
+#: opposite case -- two sides' identically named constant arrays must stay
+#: independent -- which is why everything else is renamed.
+SHARED_ARRAY_PREFIXES = ('Kuf:',)
+
+
+def _bare_symbol(name):
+    """The symbol text of an SMT-LIB quoted symbol (`|a:b|` -> `a:b`)."""
+    if len(name) > 1 and name.startswith('|') and name.endswith('|'):
+        return name[1:-1]
+    return name
+
+
 def make_renamer(names, prefix):
-    """Rename every declared array (except shared 'stdin*' inputs) with a
-    per-side prefix so the two sides' identically-named constant arrays
-    stay independent."""
-    names = sorted({n for n in names if not n.startswith('stdin')},
-                   key=len, reverse=True)
+    """Rename every declared array (except shared 'stdin*' inputs and shared
+    function arrays) with a per-side prefix so the two sides' identically-named
+    constant arrays stay independent.
+
+    Handles quoted symbols: KLEE writes a name that is not a legal SMT-LIB
+    simple symbol as `|...|` (the keccak UF has colons), and a prefix has to go
+    *inside* the bars, not before them.
+    """
+    keep = set()
+    for name in names:
+        if _bare_symbol(name).startswith(('stdin',) + SHARED_ARRAY_PREFIXES):
+            continue
+        keep.add(name)
+    names = sorted(keep, key=len, reverse=True)
     if not names:
         return lambda t: t
-    pat = re.compile(r'\b(' + '|'.join(re.escape(n) for n in names) + r')\b')
-    return lambda t: pat.sub(lambda m: prefix + m.group(1), t)
+    # `\b` cannot delimit a quoted symbol: `|` is not a word character, so a
+    # boundary before it needs a word character on the left, which the "(" of
+    # `(select |...|` does not provide.  Explicit non-identifier lookarounds
+    # match both plain and quoted names.
+    pat = re.compile(r'(?<![A-Za-z0-9_])(' +
+                     '|'.join(re.escape(n) for n in names) +
+                     r')(?![A-Za-z0-9_])')
+
+    def sub(m):
+        name = m.group(1)
+        return '|' + prefix + name[1:-1] + '|' if name.startswith('|') else \
+               prefix + name
+
+    return lambda t: pat.sub(sub, t)
 
 
 def make_byte_input_normalizer(array_name, domain_width=32):
@@ -281,6 +333,8 @@ def run_z3_batch(header, queries, z3, timeout, chunk=500):
     exactly as an individual timeout would, rather than quietly dropping pairs.
     """
     answers = []
+    import os as _os
+    _dbg = _os.environ.get("DEQ_CMP_DEBUG")
     for start in range(0, len(queries), chunk):
         part = queries[start:start + chunk]
         # The declarations go in *once* per process: repeating them per query
@@ -306,6 +360,10 @@ def run_z3_batch(header, queries, z3, timeout, chunk=500):
             answers.extend(['z3_error'] * len(part))
             continue
         answers.extend('timeout' if l == 'unknown' else l for l in lines)
+    if _dbg and any(a not in ("sat", "unsat", "timeout") for a in answers):
+        print("DEBUG: non-verdict answers:", [a for a in answers if a not in ("sat","unsat","timeout")], file=sys.stderr)
+        if "last_stderr" in dir():
+            print("DEBUG: z3 stderr tail:", last_stderr[-1500:], file=sys.stderr)
     return answers
 
 
@@ -368,13 +426,24 @@ def main():
         ids_b = ids_b[:args.max_side_paths]
 
     sides = []
+    n_dump_truncated = 0
     for ids, d, tag in ((ids_a, args.a_dir, tag_a),
                          (ids_b, args.b_dir, tag_b)):
         entries = []
         for pid in ids:
             va = Path(d) / f'{tag}.{pid}.smt2'
             pca = Path(d) / f'{tag}.{pid}.pc.smt2'
-            decls, width, expr, extras = parse_dump(va)
+            try:
+                decls, width, expr, extras = parse_dump(va)
+            except TruncatedDump:
+                # The dump hook refuses to write expressions over its size cap
+                # and leaves a comment instead.  Dropping the path (instead of
+                # crashing the whole tag comparison) keeps the other paths
+                # comparable, and the path is reported as uncovered because it
+                # carries no evidence.
+                print(f'DUMP_TRUNCATED: {va}', file=sys.stderr)
+                n_dump_truncated += 1
+                continue
             if pca.exists():
                 pc_decls, pc = parse_pc(pca)
                 # The pc dump declares the input arrays itself; merge its
@@ -435,10 +504,11 @@ def main():
 
     n_unsat = n_sat = n_timeout = n_incompatible = n_other = 0
     n_widened = 0
+    n_const_side = 0
 
-    # Build every pair's query first, then answer them in batches: the queries
-    # are independent, and one Z3 process per pair is the difference between
-    # minutes and hours on a scenario with hundreds of paths per side.
+    # Build every pair's queries first, then answer them in batches: the
+    # queries are independent, and one Z3 process per pair is the difference
+    # between minutes and hours on a scenario with hundreds of paths per side.
     pieces = []
     for a, b in pairs:
         ida, decls_a, wa, ea, pca, extras_a = a
@@ -452,41 +522,74 @@ def main():
         extra_block = ''.join(f'(assert {rename_a(x)})\n'
                               for x in extras_a) \
             + ''.join(f'(assert {rename_b(x)})\n' for x in extras_b)
-        pieces.append((ida, idb, pca2, pcb2, extra_block,
+        # A dump with no reference to the symbolic input is a *constant*: it
+        # claims the value on that path does not depend on any input byte.
+        # Such a dump is only meaningful as evidence when the other side makes
+        # the same claim (two equal constants) or when the constants it holds
+        # are provably the whole story; comparing it against a symbolic
+        # expression can always be made SAT by choosing an input the constant
+        # side never covered, which is a dump-site defect, not a divergence.
+        const_a = 'stdin' not in ea2
+        const_b = 'stdin' not in eb2
+        pieces.append((ida, idb, pca2, pcb2, extra_block, const_a, const_b,
+                       # INCOMPATIBLE_PATHS gate is answered for EVERY pair:
+                       # two paths may only be compared when their path
+                       # conditions can hold at the same time.  Checking it
+                       # only after a SAT answer let an UNSAT verdict come from
+                       # contradictory path conditions (i.e. from an
+                       # incomparable pair) and made it impossible to report
+                       # which paths were never paired.
+                       '(push 1)\n' + extra_block
+                       + f'(assert {pca2})\n(assert {pcb2})\n'
+                       + '(check-sat)\n(pop 1)\n',
                        '(push 1)\n' + extra_block
                        + f'(assert {pca2})\n(assert {pcb2})\n'
                        + f'(assert (not (= {ea2} {eb2})))\n'
                        + '(check-sat)\n(pop 1)\n'))
 
     header = decl_block + '\n'
-    queries = [p[5] for p in pieces]
-    answers = run_z3_batch(header, queries, args.z3, args.timeout)
-    for (ida, idb, pca2, pcb2, extra_block, _), v in zip(pieces, answers):
+    compat_answers = run_z3_batch(header, [p[7] for p in pieces],
+                                  args.z3, args.timeout)
+
+    # Coverage: a path of one side that shares no input with *any* path of the
+    # other side is unverified, not proved.  Report those counts so a partial
+    # comparison can never be read as a proof.
+    compatible_pairs = []
+    paired_a, paired_b = set(), set()
+    for piece, cv in zip(pieces, compat_answers):
+        ida, idb = piece[0], piece[1]
+        if cv == 'sat':
+            compatible_pairs.append(piece)
+            paired_a.add(ida)
+            paired_b.add(idb)
+        elif cv == 'unsat':
+            n_incompatible += 1
+        elif cv == 'timeout':
+            n_timeout += 1
+        else:
+            n_other += 1
+    uncovered_a = len({e[0] for e in entries_a} - paired_a)
+    uncovered_b = len({e[0] for e in entries_b} - paired_b)
+
+    value_answers = run_z3_batch(header, [p[8] for p in compatible_pairs],
+                                 args.z3, args.timeout)
+    for piece, v in zip(compatible_pairs, value_answers):
+        ida, idb, pca2, pcb2, extra_block, const_a, const_b = piece[:7]
         if v == 'unsat':
             n_unsat += 1
         elif v == 'timeout':
             n_timeout += 1
         elif v == 'sat':
-            # INCOMPATIBLE_PATHS gate: a SAT result is only a genuine
-            # disequivalence when the two path conditions can hold at
-            # the same time.
-            compat = ('(set-logic QF_AUFBV)\n(set-option :produce-models true)\n'
-                      + decl_block + '\n'
-                      + extra_block
-                      + f'(assert {pca2})\n(assert {pcb2})\n(check-sat)\n')
-            cv = run_z3(compat, args.z3, args.timeout)
-            if cv == 'unsat':
-                n_incompatible += 1
-            elif cv == 'sat':
+            if const_a != const_b:
+                # One side dumps a constant while its path condition claims a
+                # whole input class: the SAT model is an input the constant
+                # side never covered, so this pair says nothing about
+                # equivalence.  It is a dump-site defect to investigate.
+                n_const_side += 1
+                print(f'CONST_SIDE: path {ida} vs {idb}', file=sys.stderr)
+            else:
                 n_sat += 1
                 print(f'DISEQUIVALENCE: path {ida} vs {idb}', file=sys.stderr)
-            elif cv == 'timeout':
-                # The disequality query answered SAT but the compatibility of
-                # the two path conditions could not be decided: that is not
-                # evidence of a divergence.
-                n_timeout += 1
-            else:
-                n_other += 1
         else:
             n_other += 1
 
@@ -497,10 +600,15 @@ def main():
     # by-id mode is a restricted comparison by construction, so it is partial
     # too.
     truncated = bool(args.max_pairs) or bool(args.max_side_paths) or args.mode != 'cross'
-    ok = n_sat == 0 and n_timeout == 0 and n_other == 0 and not truncated
+    ok = (n_sat == 0 and n_timeout == 0 and n_other == 0 and n_const_side == 0
+          and uncovered_a == 0 and uncovered_b == 0 and not truncated
+          and n_dump_truncated == 0)
     print(f'DUMPSET_OK pairs={len(pairs)} '
           f'unsat={n_unsat} sat={n_sat} timeout={n_timeout} '
           f'incompatible={n_incompatible} other={n_other} '
+          f'const_side={n_const_side} '
+          f'uncovered_a={uncovered_a} uncovered_b={uncovered_b} '
+          f'dump_truncated={n_dump_truncated} '
           f'widened={n_widened} '
           f'truncated={str(truncated).lower()} '
           f'all_ok={str(ok).lower()}')
