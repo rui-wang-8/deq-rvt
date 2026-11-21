@@ -315,7 +315,7 @@ def path_ids(d, tag):
     return sorted(ids)
 
 
-def run_z3_batch(header, queries, z3, timeout, chunk=500):
+def run_z3_batch(header, queries, z3, timeout, chunk=500, solver='z3'):
     """Answer many independent queries with few Z3 processes.
 
     `run_z3` starts a process per query, which is fine for a handful of paths and
@@ -340,11 +340,17 @@ def run_z3_batch(header, queries, z3, timeout, chunk=500):
         # The declarations go in *once* per process: repeating them per query
         # makes Z3 reject the second one as a redeclaration.
         script = ('(set-logic QF_AUFBV)\n'
-                  f'(set-option :timeout {int(timeout * 1000)})\n'
+                  + (f'(set-option :timeout {int(timeout * 1000)})\n'
+                     if solver == 'z3' else
+                     f'(set-option :tlimit-per {int(timeout * 1000)})\n')
                   + header
                   + ''.join(part))
+        # Z3 reads a script from stdin with -in; cvc5 reads stdin when it is
+        # given no file, and needs --incremental for the push/pop batches.
+        # A cvc5 run that hits the per-query limit answers `unknown`.
+        cmd = [z3, '-in'] if solver == 'z3' else [z3, '--incremental', '--lang', 'smt2']
         try:
-            r = subprocess.run([z3, '-in'], input=script, capture_output=True,
+            r = subprocess.run(cmd, input=script, capture_output=True,
                                text=True, timeout=timeout * len(part) + 120)
         except subprocess.TimeoutExpired:
             answers.extend(['timeout'] * len(part))
@@ -411,11 +417,26 @@ def main():
                     help='normalize (select ARRAY (_ bvK 32)) reads into the '
                          'byte variables stdinK on both sides, so KLEE array '
                          'inputs can be compared with SymCC byte inputs')
-    ap.add_argument('--z3', default='z3')
+    ap.add_argument('--z3', default=None,
+                    help='solver binary; defaults to the --solver name')
+    ap.add_argument('--solver', choices=['z3', 'cvc5'], default='z3',
+                    help='solver dialect: z3 (default) or cvc5.  cvc5 needs '
+                         '--incremental for the push/pop batches and takes its '
+                         'per-query limit as :tlimit-per; both solvers read the '
+                         'batch from stdin.')
     ap.add_argument('--timeout', type=int, default=120)
+    ap.add_argument('--no-gate', action='store_true',
+                    help='DIAGNOSTIC ONLY: skip the path-compatibility gate and '
+                         'compare every pair as if the two path conditions were '
+                         'compatible.  The verdict is then not a proof; the run '
+                         'is reported as truncated so it cannot be read as one.  '
+                         'It exists to extract the value query of a pair whose '
+                         'gate query a non-Z3 solver has already answered.')
     ap.add_argument('--max-pairs', type=int, default=0)
     ap.add_argument('--max-side-paths', type=int, default=0)
     args = ap.parse_args()
+    if args.z3 is None:
+        args.z3 = 'cvc5' if args.solver == 'cvc5' else 'z3'
 
     tag_a = args.tag
     tag_b = args.tag_b or args.tag
@@ -548,8 +569,13 @@ def main():
                        + '(check-sat)\n(pop 1)\n'))
 
     header = decl_block + '\n'
-    compat_answers = run_z3_batch(header, [p[7] for p in pieces],
-                                  args.z3, args.timeout)
+    if args.no_gate:
+        compat_answers = ['sat'] * len(pieces)
+        print('NO-GATE: compatibility gate skipped (diagnostic run, not a proof)',
+              file=sys.stderr)
+    else:
+        compat_answers = run_z3_batch(header, [p[7] for p in pieces],
+                                      args.z3, args.timeout, solver=args.solver)
 
     # Coverage: a path of one side that shares no input with *any* path of the
     # other side is unverified, not proved.  Report those counts so a partial
@@ -572,7 +598,7 @@ def main():
     uncovered_b = len({e[0] for e in entries_b} - paired_b)
 
     value_answers = run_z3_batch(header, [p[8] for p in compatible_pairs],
-                                 args.z3, args.timeout)
+                                 args.z3, args.timeout, solver=args.solver)
     for piece, v in zip(compatible_pairs, value_answers):
         ida, idb, pca2, pcb2, extra_block, const_a, const_b = piece[:7]
         if v == 'unsat':
@@ -599,7 +625,8 @@ def main():
     # never be wrong - a hidden divergence would ship as an equivalence proof.
     # by-id mode is a restricted comparison by construction, so it is partial
     # too.
-    truncated = bool(args.max_pairs) or bool(args.max_side_paths) or args.mode != 'cross'
+    truncated = (bool(args.max_pairs) or bool(args.max_side_paths)
+                 or args.mode != 'cross' or args.no_gate)
     ok = (n_sat == 0 and n_timeout == 0 and n_other == 0 and n_const_side == 0
           and uncovered_a == 0 and uncovered_b == 0 and not truncated
           and n_dump_truncated == 0)
