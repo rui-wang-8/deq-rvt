@@ -156,11 +156,20 @@ def parse_dump(path):
     forms, decls = _parse_forms(path)
     asserts = [expr_to_str(find_assert_expr(root)) for root in forms
                if find_assert_expr(root) is not None]
+    text = Path(path).read_text(errors='replace')
     if not asserts:
-        first = Path(path).read_text(errors='replace').lstrip()
+        first = text.lstrip()
         if first.startswith(';'):
             raise TruncatedDump(path)
         raise ValueError(f'{path}: no assert found')
+    # A declared array that is read but never defined is an arbitrary array to
+    # the solver: the dump does not determine the value, so it is not evidence.
+    for m in re.finditer(r'\(declare-fun\s+([^\s()]+)\s+\(\)\s+\(Array', text):
+        name = m.group(1)
+        if name.startswith('stdin'):
+            continue
+        if f'(select {name} ' in text and f'(= {name} ' not in text:
+            raise UnpinnedDump(f'{path}: unpinned constant array {name}')
     value_assert = asserts[-1]
     extras = asserts[:-1]
     assert_node = None
@@ -448,6 +457,7 @@ def main():
 
     sides = []
     n_dump_truncated = 0
+    n_unpinned = 0
     for ids, d, tag in ((ids_a, args.a_dir, tag_a),
                          (ids_b, args.b_dir, tag_b)):
         entries = []
@@ -456,6 +466,10 @@ def main():
             pca = Path(d) / f'{tag}.{pid}.pc.smt2'
             try:
                 decls, width, expr, extras = parse_dump(va)
+            except UnpinnedDump as e:
+                print(f'INVALID_DUMP: {e}', file=sys.stderr)
+                n_unpinned += 1
+                continue
             except TruncatedDump:
                 # The dump hook refuses to write expressions over its size cap
                 # and leaves a comment instead.  Dropping the path (instead of
@@ -635,7 +649,7 @@ def main():
           f'incompatible={n_incompatible} other={n_other} '
           f'const_side={n_const_side} '
           f'uncovered_a={uncovered_a} uncovered_b={uncovered_b} '
-          f'dump_truncated={n_dump_truncated} '
+          f'dump_truncated={n_dump_truncated} invalid_dump={n_unpinned} '
           f'widened={n_widened} '
           f'truncated={str(truncated).lower()} '
           f'all_ok={str(ok).lower()}')
