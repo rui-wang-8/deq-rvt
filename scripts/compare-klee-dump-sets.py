@@ -27,6 +27,7 @@ Prints a summary line:
     DUMPSET_OK pairs=N unsat=N sat=0 timeout=0 incompatible=N all_ok=true
 Exit codes: 0 = equivalent, 1 = disequivalence/timeout.
 """
+import gzip
 import argparse
 import re
 import subprocess
@@ -134,7 +135,7 @@ def _read_text(path):
 
 
 def _parse_forms(path):
-    text = Path(path).read_text()
+    text = _read_text(path)
     tokens = sexp_tokens(text)
     forms = []
     i = 0

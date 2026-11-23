@@ -53,10 +53,14 @@ def main():
 
     decls, extras, exprs, pcs = [], [], {}, {}
     for t in tags:
-        va = case / 'rust-dumps' / f'{t}_r.1.smt2'
-        vb = case / 'c-dumps' / f'{t}_c.1.smt2'
-        pca_p = case / 'rust-dumps' / f'{t}_r.1.pc.smt2'
-        pcb_p = case / 'c-dumps' / f'{t}_c.1.pc.smt2'
+        def pick(d, stem):
+            # dumps are stored gzipped after every run; fall back to plain
+            gz = d / (stem + '.gz')
+            return gz if gz.is_file() else d / stem
+        va = pick(case / 'rust-dumps', f'{t}_r.1.smt2')
+        vb = pick(case / 'c-dumps', f'{t}_c.1.smt2')
+        pca_p = pick(case / 'rust-dumps', f'{t}_r.1.pc.smt2')
+        pcb_p = pick(case / 'c-dumps', f'{t}_c.1.pc.smt2')
         if not (va.is_file() and vb.is_file() and pca_p.is_file() and pcb_p.is_file()):
             continue
         da, wa, ea, xa = m.parse_dump(va)
