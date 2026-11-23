@@ -40,6 +40,9 @@ def main():
     ap.add_argument('--solver', choices=['z3', 'cvc5', 'both'], default='both')
     ap.add_argument('--pin-input', default=None)
     ap.add_argument('--emit', default=None, help='write the assembled query here')
+    ap.add_argument('--no-gate', action='store_true',
+                    help='skip the pcA and pcB gate: the value query itself is '
+                         'the question, and a SAT model witnesses compatibility')
     ap.add_argument('--gate-only', action='store_true',
                     help='ask only whether pcA and pcB are compatible')
     a = ap.parse_args()
@@ -139,4 +142,12 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    # The dumps nest thousands of terms deep (a 69-byte transfer dump), so the
+    # S-expression reader needs a big stack, not just a big limit.
+    import threading
+    sys.setrecursionlimit(200000)
+    threading.stack_size(512 * 1024 * 1024)
+    rc = []
+    t = threading.Thread(target=lambda: rc.append(main()))
+    t.start(); t.join()
+    sys.exit(rc[0] if rc else 4)

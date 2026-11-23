@@ -121,6 +121,18 @@ def expr_to_str(node):
     return ''.join(out)
 
 
+def _read_text(path):
+    """Read a dump, transparently gunzipping `.smt2.gz`.
+
+    Dumps are compressed after every run: 4.4 GB of SMT became 325 MB, and the
+    tools have to keep reading them."""
+    p = str(path)
+    if p.endswith('.gz'):
+        with gzip.open(p, 'rt', errors='replace') as f:
+            return f.read()
+    return Path(p).read_text(errors='replace')
+
+
 def _parse_forms(path):
     text = Path(path).read_text()
     tokens = sexp_tokens(text)
@@ -156,7 +168,7 @@ def parse_dump(path):
     forms, decls = _parse_forms(path)
     asserts = [expr_to_str(find_assert_expr(root)) for root in forms
                if find_assert_expr(root) is not None]
-    text = Path(path).read_text(errors='replace')
+    text = _read_text(path)
     if not asserts:
         first = text.lstrip()
         if first.startswith(';'):
@@ -316,8 +328,10 @@ def declared_names(decls):
 
 def path_ids(d, tag):
     ids = []
-    for p in Path(d).glob(f'{tag}.*.smt2'):
-        stem = p.stem  # e.g. "out_hex.3" or "out_hex.3.pc"
+    for p in sorted(list(Path(d).glob(f'{tag}.*.smt2')) +
+                    list(Path(d).glob(f'{tag}.*.smt2.gz'))):
+        stem = p.name[:-len('.gz')] if p.name.endswith('.gz') else p.name
+        stem = stem[:-len('.smt2')]  # e.g. "out_hex.3" or "out_hex.3.pc""
         if stem.endswith('.pc'):
             continue
         ids.append(int(stem.split('.')[-1]))
