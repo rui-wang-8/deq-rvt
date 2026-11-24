@@ -29,6 +29,9 @@ Exit codes: 0 = equivalent, 1 = disequivalence/timeout.
 """
 import gzip
 import argparse
+
+class UnpinnedDump(Exception):
+    pass
 import re
 import subprocess
 import sys
@@ -158,6 +161,16 @@ class TruncatedDump(Exception):
     a multi-hundred-megabyte file.  Treat that as "this path carries no
     evidence", not as a parser crash.
     """
+
+
+def _dump_file(p):
+    """Return `p`, or `p.gz` when only the compressed dump exists."""
+    if p.is_file():
+        return p
+    gz = p.with_suffix(p.suffix + '.gz')
+    if gz.is_file():
+        return gz
+    return p
 
 
 def parse_dump(path):
@@ -509,8 +522,10 @@ def main():
                          (ids_b, args.b_dir, tag_b)):
         entries = []
         for pid in ids:
-            va = Path(d) / f'{tag}.{pid}.smt2'
-            pca = Path(d) / f'{tag}.{pid}.pc.smt2'
+            # The persisted dump is `<tag>.<id>.smt2.gz` (HARD STOP 12 point 4);
+            # fall back to the plain form for pre-compression trees.
+            va = _dump_file(Path(d) / f'{tag}.{pid}.smt2')
+            pca = _dump_file(Path(d) / f'{tag}.{pid}.pc.smt2')
             try:
                 decls, width, expr, extras = parse_dump(va)
             except UnpinnedDump as e:
