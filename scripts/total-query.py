@@ -114,12 +114,22 @@ def main():
             if f'stdin{i} ' not in decl_block and f'stdin{i})' not in decl_block)
 
     lines = ['(push 1)']
+    # A concolic run dumps every tag from ONE path, so `pca`/`pcb` are the same
+    # text for every tag.  Asserting them once per tag made the query N_tags x
+    # larger than the conjunction it encodes (measured: 3.03 MB vs 0.56 MB of
+    # dumps for approve-100-0, and cvc5 needs the bytes before it can dedupe).
+    # Assert each distinct condition once; the conjunction is unchanged.
+    asserted = set()
     for t in exprs:
         pca, pcb = pcs[t]
-        lines.append(f'(assert {ren_a(pca)})')
-        lines.append(f'(assert {ren_b(pcb)})')
+        for text in (ren_a(pca), ren_b(pcb)):
+            if text not in asserted:
+                asserted.add(text)
+                lines.append(f'(assert {text})')
         for x in exprs[t][2]:
-            lines.append(f'(assert {x})')
+            if x not in asserted:
+                asserted.add(x)
+                lines.append(f'(assert {x})')
     lines.append(pin.rstrip() if pin else '')
     if not a.gate_only:
         eqs = ' '.join(f'(= {ren_a(exprs[t][0])} {ren_b(exprs[t][1])})'
