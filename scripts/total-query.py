@@ -45,6 +45,16 @@ def main():
                          'the question, and a SAT model witnesses compatibility')
     ap.add_argument('--gate-only', action='store_true',
                     help='ask only whether pcA and pcB are compatible')
+    ap.add_argument('--assume', action='store_true',
+                    help='ask the negated goal with (check-sat-assuming ...) '
+                         'instead of (assert ...) + (check-sat).  Asserting a '
+                         'MB-sized value equality makes z3 simplify it at '
+                         'assert time, which is NOT covered by :timeout and '
+                         'takes minutes on the storage-heavy dumps; an '
+                         'assumption is handed to the solver, where the '
+                         'budget applies.  Measured on balanceOf-B-L100-V0: '
+                         'assert >90 s (killed, timeout ignored) vs assume '
+                         '31 s at a 30 s budget (unknown).')
     a = ap.parse_args()
 
     m = load_cmp(a.tool)
@@ -134,8 +144,12 @@ def main():
     if not a.gate_only:
         eqs = ' '.join(f'(= {ren_a(exprs[t][0])} {ren_b(exprs[t][1])})'
                        for t in exprs)
-        lines.append(f'(assert (not (and {eqs})))')
-    lines.append('(check-sat)')
+        if a.assume:
+            lines.append(f'(check-sat-assuming ((not (and {eqs}))))')
+        else:
+            lines.append(f'(assert (not (and {eqs})))')
+    if a.gate_only or not a.assume:
+        lines.append('(check-sat)')
     lines.append('(pop 1)')
     query = '\n'.join(x for x in lines if x is not None)
 
