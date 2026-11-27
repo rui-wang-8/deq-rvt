@@ -160,6 +160,15 @@ def main():
     verdict = answers[0] if answers else 'z3_error'
     kind = {'unsat': 'equivalent', 'sat': 'DIVERGENCE', 'timeout': 'timeout',
             'solver_conflict': 'SOLVER_CONFLICT'}.get(verdict, 'error')
+    # A query whose value expressions mention no input byte is constant: the
+    # negation is false (or the path condition is unsat) whatever the input is,
+    # so `unsat` proves nothing about the input-dependent behaviour.  Report
+    # that as its own class instead of calling it equivalent
+    # (CONCOLIC-CONSENSUS 14.3); the batch records the class verbatim.
+    if verdict == 'unsat':
+        values_text = ' '.join(exprs[t][0] + ' ' + exprs[t][1] for t in exprs)
+        if 'stdin' not in values_text:
+            kind = 'vacuous'
     if a.gate_only:
         print(f'GATE verdict={verdict} class={kind} solver={a.solver} '
               f'pinned={bool(a.pin_input)}')
