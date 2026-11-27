@@ -77,7 +77,7 @@ def main():
         db, wb, eb, xb = m.parse_dump(vb)
         pda, pca = m.parse_pc(pca_p)
         pdb, pcb = m.parse_pc(pcb_p)
-        norm = m.make_byte_input_normalizer('stdin')
+        norm = m.make_byte_input_normalizer(['stdin', 'txvalue'])
         ea, eb = norm(ea), norm(eb)
         pca, pcb = norm(pca), norm(pcb)
         w = max(wa, wb, 64)
@@ -100,7 +100,7 @@ def main():
              ' '.join(x for t in exprs for x in exprs[t][2])
     text_b = ' '.join(pcs[t][1] for t in exprs) + ' ' + \
              ' '.join(x for t in exprs for x in exprs[t][2])
-    decl_block = m.drop_array_decl(decl_block.split('\n'), 'stdin')
+    decl_block = m.drop_array_decl(decl_block.split('\n'), ['stdin', 'txvalue'])
     # Every byte variable that appears anywhere - path conditions, extras and
     # the value expressions themselves - needs a declaration; deriving them from
     # the path conditions alone leaves stdinK undeclared when K appears only in

@@ -295,23 +295,39 @@ def make_renamer(names, prefix):
     return lambda t: pat.sub(sub, t)
 
 
-def make_byte_input_normalizer(array_name, domain_width=32):
-    """Rewrite `(select ARRAY (_ bvK W))` into the byte variable `stdinK`.
+def make_byte_input_normalizer(array_names, domain_width=32):
+    """Rewrite `(select ARRAY (_ bvK W))` into the byte variable `ARRAYK`.
 
-    KLEE models a symbolic input as an array (`stdin`), while SymCC (via deq's
-    SMT2 hook) models it as the bytes `stdin0..stdinN`. Normalizing both sides
-    to the same byte variables lets the dumps of the two engines be compared.
+    KLEE models a symbolic input as an array (`stdin`, and now also `txvalue`
+    for the transaction value), while SymCC (via deq's SMT2 hook) models it as
+    the bytes `stdin0..stdinN`. Normalizing both sides to the same byte
+    variables lets the dumps of the two engines be compared.  Each array keeps
+    its own prefix, so the byte variables of two arrays never collide.
     """
-    sel = re.compile(
-        r'\(select\s+' + re.escape(array_name) + r'\s+\(_\s*bv(\d+)\s+' +
-        str(domain_width) + r'\)\s*\)')
-    return lambda t: sel.sub(lambda m: f'stdin{m.group(1)}', t)
+    if isinstance(array_names, str):
+        array_names = [array_names]
+
+    def one(name):
+        sel = re.compile(
+            r'\(select\s+' + re.escape(name) + r'\s+\(_\s*bv(\d+)\s+' +
+            str(domain_width) + r'\)\s*\)')
+        return lambda t: sel.sub(lambda m: f'{name}{m.group(1)}', t)
+
+    subs = [one(n) for n in array_names]
+
+    def normalise(t):
+        for f in subs:
+            t = f(t)
+        return t
+
+    return normalise
 
 
 def drop_array_decl(decls, array_name):
-    """Drop the declaration of ARRAY and declare the byte variables instead."""
-    pat = re.compile(r'\(declare-fun\s+' + re.escape(array_name) + r'\s')
-    kept = [d for d in decls if not pat.match(d)]
+    """Drop the declaration of ARRAY (or of every ARRAY in a list)."""
+    names = [array_name] if isinstance(array_name, str) else list(array_name)
+    pats = [re.compile(r'\(declare-fun\s+' + re.escape(n) + r'\s') for n in names]
+    kept = [d for d in decls if not any(p.match(d) for p in pats)]
     if len(kept) == len(decls):
         return decls
     return kept
@@ -321,13 +337,13 @@ def add_byte_decls(decls, text):
     """Add (declare-fun stdinK () (_ BitVec 8)) for every stdinK in text."""
     have = set()
     for d in decls:
-        m = re.match(r'\(declare-fun\s+(stdin\d+)\s', d)
+        m = re.match(r'\(declare-fun\s+((?:stdin|txvalue)\d+)\s', d)
         if m:
             have.add(m.group(1))
     out = list(decls)
-    for name in sorted(set(re.findall(r'\bstdin(\d+)\b', text)) -
-                       {h[len('stdin'):] for h in have}, key=int):
-        out.append(f'(declare-fun stdin{name} () (_ BitVec 8))')
+    for name in sorted(set(re.findall(r'\b((?:stdin|txvalue)\d+)\b', text)) - have,
+                       key=lambda n: (n.rstrip('0123456789'), int(re.search(r'(\d+)$', n).group(1)))):
+        out.append(f'(declare-fun {name} () (_ BitVec 8))')
     return out
 
 
