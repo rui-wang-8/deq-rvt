@@ -45,6 +45,12 @@ def main():
                          'the question, and a SAT model witnesses compatibility')
     ap.add_argument('--gate-only', action='store_true',
                     help='ask only whether pcA and pcB are compatible')
+    ap.add_argument('--assume-all', action='store_true',
+                    help='pass the path conditions as assumptions too, so no '
+                         'formula is asserted.  Asserting them makes z3 simplify '
+                         'a PC of tens of KB at assert time, which :timeout does '
+                         'not cover - measured: a single wr tag (76-byte value) '
+                         'took 181 s and timed out because of its PCs.')
     ap.add_argument('--assume', action='store_true',
                     help='ask the negated goal with (check-sat-assuming ...) '
                          'instead of (assert ...) + (check-sat).  Asserting a '
@@ -130,21 +136,31 @@ def main():
     # dumps for approve-100-0, and cvc5 needs the bytes before it can dedupe).
     # Assert each distinct condition once; the conjunction is unchanged.
     asserted = set()
+    assumed = []
     for t in exprs:
         pca, pcb = pcs[t]
         for text in (ren_a(pca), ren_b(pcb)):
             if text not in asserted:
                 asserted.add(text)
-                lines.append(f'(assert {text})')
+                if a.assume_all:
+                    assumed.append(text)
+                else:
+                    lines.append(f'(assert {text})')
         for x in exprs[t][2]:
             if x not in asserted:
                 asserted.add(x)
-                lines.append(f'(assert {x})')
+                if a.assume_all:
+                    assumed.append(x)
+                else:
+                    lines.append(f'(assert {x})')
     lines.append(pin.rstrip() if pin else '')
     if not a.gate_only:
         eqs = ' '.join(f'(= {ren_a(exprs[t][0])} {ren_b(exprs[t][1])})'
                        for t in exprs)
-        if a.assume:
+        if a.assume_all:
+            lines.append('(check-sat-assuming (' + ' '.join(assumed) +
+                         f' (not (and {eqs}))))')
+        elif a.assume:
             lines.append(f'(check-sat-assuming ((not (and {eqs}))))')
         else:
             lines.append(f'(assert (not (and {eqs})))')
