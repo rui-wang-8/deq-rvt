@@ -13,7 +13,6 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use structopt::StructOpt;
 
-
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::memory_buffer::MemoryBuffer;
@@ -140,12 +139,7 @@ fn main() {
         let rs = get_function(&module, simd_emulation);
         let rs: HashMap<String, FunctionValue> = rs
             .iter()
-            .filter_map(|f| {
-                f.get_name()
-                    .to_str()
-                    .ok()
-                    .map(|nm| (nm.to_string(), *f))
-            })
+            .filter_map(|f| f.get_name().to_str().ok().map(|nm| (nm.to_string(), *f)))
             .collect();
 
         info!("Found simd_emulation functions {:?}", rs.keys());
@@ -173,14 +167,11 @@ fn main() {
                     {
                         let tramp_name = format!("{}_tramp", r_name);
                         let tramp = module.add_function(&tramp_name, ft, None);
-                        let basic_block =
-                            context.append_basic_block(tramp, "entry");
+                        let basic_block = context.append_basic_block(tramp, "entry");
                         builder.position_at_end(basic_block);
                         let mut args: Vec<BasicMetadataValueEnum> = Vec::new();
                         let mut ok = true;
-                        for (idx, (it, rt)) in
-                            iparams.iter().zip(rparams.iter()).enumerate()
-                        {
+                        for (idx, (it, rt)) in iparams.iter().zip(rparams.iter()).enumerate() {
                             let arg = tramp.get_nth_param(idx as u32).unwrap();
                             if it == rt {
                                 args.push(arg.into());
@@ -204,8 +195,7 @@ fn main() {
                             }
                         }
                         if ok {
-                            let call =
-                                builder.build_call(*r, &args, "call").unwrap();
+                            let call = builder.build_call(*r, &args, "call").unwrap();
                             if let ValueKind::Basic(bv) = call.try_as_basic_value() {
                                 builder.build_return(Some(&bv)).unwrap();
                                 i.replace_all_uses_with(tramp);
@@ -310,7 +300,7 @@ fn handle_initializers(context: &Context, module: &mut Module) {
             .expect("Unable to find 'main' function");
         let mut args = get_fn_args(main);
         assert!(args.len() == 2); // We expect "i32 @main(i32 %0, ptr %1)"
-        // Third argument (envp) of the init functions: null pointer.
+                                  // Third argument (envp) of the init functions: null pointer.
         let argv_type = args[1].into_pointer_value().get_type();
         args.push(argv_type.const_null().into());
         insert_call_at_head(context, initializer, args, main);

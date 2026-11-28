@@ -151,8 +151,7 @@ pub fn make_symbolic_named<T>(v: &mut T, name: &str) {
     unsafe {
         let data: *mut u8 = v as *mut T as *mut u8;
         let length = core::mem::size_of::<T>();
-        let name =
-            std::ffi::CString::new(name).expect("make_symbolic_named: NUL byte in name");
+        let name = std::ffi::CString::new(name).expect("make_symbolic_named: NUL byte in name");
         klee_make_symbolic(data, length, name.as_ptr());
     }
 }
@@ -226,8 +225,7 @@ pub fn dump_expr_bytes(tag: &str, bytes: &[u8]) {
     if is_replay() {
         return;
     }
-    let tag =
-        std::ffi::CString::new(tag).expect("dump_expr_bytes: tag has a NUL byte");
+    let tag = std::ffi::CString::new(tag).expect("dump_expr_bytes: tag has a NUL byte");
     unsafe { klee_dump_expr_mem(tag.as_ptr(), bytes.as_ptr(), bytes.len() as u64) }
 }
 

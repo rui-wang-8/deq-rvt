@@ -779,7 +779,10 @@ fn get_build_envs(opt: &Opt) -> CVResult<Vec<(String, String)>> {
         // the panic setting for the test profile (so test targets unwind),
         // which is fine: panics print "panicked at ..." and are flagged by
         // cargo-verify as failures.
-        (String::from("CARGO_PROFILE_DEV_PANIC"), String::from("abort")),
+        (
+            String::from("CARGO_PROFILE_DEV_PANIC"),
+            String::from("abort"),
+        ),
         (String::from("CRATE_CC_NO_DEFAULTS"), String::from("true")),
         (String::from("CFLAGS"), String::from("-flto=thin")),
         (String::from("CC"), format!("clang-{}", opt.llvm_version)),

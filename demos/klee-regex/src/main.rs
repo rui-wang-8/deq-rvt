@@ -20,10 +20,7 @@ fn main() {
     let m = re.find(&text);
 
     // is_match and find must agree.
-    verifier::assert!(
-        m.is_some() == re.is_match(&text),
-        "find and is_match agree"
-    );
+    verifier::assert!(m.is_some() == re.is_match(&text), "find and is_match agree");
 
     if let Some(m) = m {
         // The match must be a valid, in-bounds span of the haystack.
@@ -33,8 +30,5 @@ fn main() {
 
     // Captures agree with find.
     let caps = re.captures(&text);
-    verifier::assert!(
-        caps.is_some() == m.is_some(),
-        "captures and find agree"
-    );
+    verifier::assert!(caps.is_some() == m.is_some(), "captures and find agree");
 }

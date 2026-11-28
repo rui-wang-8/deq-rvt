@@ -15,13 +15,8 @@ fn main() {
         Ok(value) => {
             // Round-trip: serialize then parse again; values must be equal.
             let s2 = serde_json::to_string(&value).expect("serialization cannot fail");
-            let value2: Value =
-                serde_json::from_str(&s2).expect("serialized JSON must parse");
-            verifier::assert_eq!(
-                value,
-                value2,
-                "serde_json parse(serialize(x)) == x"
-            );
+            let value2: Value = serde_json::from_str(&s2).expect("serialized JSON must parse");
+            verifier::assert_eq!(value, value2, "serde_json parse(serialize(x)) == x");
         }
         // Invalid JSON: rejected.
         Err(_) => {}

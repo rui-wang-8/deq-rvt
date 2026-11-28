@@ -1,0 +1,11 @@
+# Pinned so CI and local runs format with the same rustfmt.
+#
+# The 2021 nightly the workflow used to pin produces a different layout from the
+# one the tree is formatted with (16 diffs -> the Format job failed on every
+# commit since 2026-11-19), and the unstable options in rustfmt.toml
+# (group_imports, imports_granularity, struct_field_align_threshold, ...) are
+# nightly-only, so a stable channel cannot reproduce the layout either.
+[toolchain]
+channel = "nightly-2026-11-28"
+components = ["rustfmt"]
+profile = "minimal"
