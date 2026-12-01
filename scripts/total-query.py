@@ -21,7 +21,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-TAGS = ['code', 'res', 'w1', 'w2', 'ref', 'st', 'wr']
+TAGS = ['code', 'res', 'w1', 'w2', 'ref', 'st', 'wr', 'halt', 'olen', 'out']
 
 
 def load_cmp(path):
